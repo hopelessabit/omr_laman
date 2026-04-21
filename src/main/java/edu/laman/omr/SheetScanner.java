@@ -66,6 +66,14 @@ public class SheetScanner {
     private boolean pointOverlayTextBold = true;
     private double pointOverlayTextThicknessScale = 1.0;
 
+    // Per-scan caches for grouping/mapping hot paths. Cleared in finally.
+    private final java.util.Map<String, List<org.opencv.core.Point>> scanCachedPointsByIndices = new java.util.HashMap<>();
+    private final java.util.Map<String, Double> scanCachedMeanXByIndices = new java.util.HashMap<>();
+    private final java.util.Map<String, Double> scanCachedMeanYByIndices = new java.util.HashMap<>();
+    private final java.util.IdentityHashMap<List<org.opencv.core.Point>, List<org.opencv.core.Point>> scanCachedWarpedPointsBySource = new java.util.IdentityHashMap<>();
+    private final java.util.IdentityHashMap<GuideCluster, Double> scanCachedClusterMeanX = new java.util.IdentityHashMap<>();
+    private final java.util.IdentityHashMap<GuideCluster, Double> scanCachedClusterMeanY = new java.util.IdentityHashMap<>();
+
     public SheetScanner() {
         this.preprocessor = new ImagePreprocessor();
         this.markerDetector = new MarkerDetector();
@@ -85,6 +93,7 @@ public class SheetScanner {
     public ScanResult scan(String filePath) {
         ScanResult result = new ScanResult(filePath);
         long scanStart = System.currentTimeMillis();
+        initScanCaches();
 
         Mat src = null;
         Mat binary = null;
@@ -141,8 +150,13 @@ public class SheetScanner {
             List<org.opencv.core.Point> sourceCandidateCenters = markerDetector.getLastCandidateCenters();
             java.util.Set<Integer> excludedCornerIndices = findCornerCandidateIndices(sourceCandidateCenters, corners);
             CandidateGuideGrouping guideGrouping = analyzeCandidateGuideGrouping(sourceCandidateCenters, excludedCornerIndices);
+            long groupingStart = System.currentTimeMillis();
             List<SheetLayout.SectionGroup> warpedSectionGroups = buildWarpedAnswerGroups(sourceCandidateCenters, guideGrouping, corners);
+            long groupingElapsed = elapsedMs(groupingStart);
+            long layoutStart = System.currentTimeMillis();
             List<QuestionRegion> questions = sheetLayout.buildLayoutFromAnswerGroups(warpedSectionGroups);
+            long layoutElapsed = elapsedMs(layoutStart);
+            LOGGER.info("BENCH step=6 groupingMs=" + groupingElapsed + " layoutMs=" + layoutElapsed);
             saveQuestionLayoutModelImage(
                 "07_question_layout_model.png",
                 warpedBinary,
@@ -210,6 +224,7 @@ public class SheetScanner {
             releaseMat(binary, "binary");
             releaseMat(warped, "warped");
             releaseMat(warpedBinary, "warpedBinary");
+            clearScanCaches();
             LOGGER.info("Scan END - file=" + filePath);
         }
 
@@ -615,6 +630,99 @@ public class SheetScanner {
 
     private long elapsedMs(long startedAt) {
         return System.currentTimeMillis() - startedAt;
+    }
+
+    private void initScanCaches() {
+        clearScanCaches();
+    }
+
+    private void clearScanCaches() {
+        scanCachedPointsByIndices.clear();
+        scanCachedMeanXByIndices.clear();
+        scanCachedMeanYByIndices.clear();
+        scanCachedWarpedPointsBySource.clear();
+        scanCachedClusterMeanX.clear();
+        scanCachedClusterMeanY.clear();
+    }
+
+    private String indicesCacheKey(List<Integer> indices) {
+        if (indices == null || indices.isEmpty()) {
+            return "[]";
+        }
+        StringBuilder sb = new StringBuilder(indices.size() * 4);
+        for (int i = 0; i < indices.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(indices.get(i));
+        }
+        return sb.toString();
+    }
+
+    private List<org.opencv.core.Point> indicesToPointsCached(List<org.opencv.core.Point> allPoints, List<Integer> indices) {
+        String key = indicesCacheKey(indices);
+        List<org.opencv.core.Point> cached = scanCachedPointsByIndices.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        List<org.opencv.core.Point> points = indicesToPoints(allPoints, indices);
+        scanCachedPointsByIndices.put(key, points);
+        return points;
+    }
+
+    private double meanXByIndicesCached(List<org.opencv.core.Point> allPoints, List<Integer> indices) {
+        String key = indicesCacheKey(indices);
+        Double cached = scanCachedMeanXByIndices.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        double value = meanX(indicesToPointsCached(allPoints, indices));
+        scanCachedMeanXByIndices.put(key, value);
+        return value;
+    }
+
+    private double meanYByIndicesCached(List<org.opencv.core.Point> allPoints, List<Integer> indices) {
+        String key = indicesCacheKey(indices);
+        Double cached = scanCachedMeanYByIndices.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        double value = meanY(indicesToPointsCached(allPoints, indices));
+        scanCachedMeanYByIndices.put(key, value);
+        return value;
+    }
+
+    private double meanXForClusterCached(GuideCluster cluster, List<org.opencv.core.Point> allPoints) {
+        Double cached = scanCachedClusterMeanX.get(cluster);
+        if (cached != null) {
+            return cached;
+        }
+        double value = meanXByIndicesCached(allPoints, cluster.indices);
+        scanCachedClusterMeanX.put(cluster, value);
+        return value;
+    }
+
+    private double meanYForClusterCached(GuideCluster cluster, List<org.opencv.core.Point> allPoints) {
+        Double cached = scanCachedClusterMeanY.get(cluster);
+        if (cached != null) {
+            return cached;
+        }
+        double value = meanYByIndicesCached(allPoints, cluster.indices);
+        scanCachedClusterMeanY.put(cluster, value);
+        return value;
+    }
+
+    private List<org.opencv.core.Point> mapCandidateCentersToWarpedCached(List<org.opencv.core.Point> sourcePoints,
+                                                                           List<org.opencv.core.Point> corners,
+                                                                           int outputWidth,
+                                                                           int outputHeight) {
+        List<org.opencv.core.Point> cached = scanCachedWarpedPointsBySource.get(sourcePoints);
+        if (cached != null) {
+            return cached;
+        }
+        List<org.opencv.core.Point> mapped = mapCandidateCentersToWarped(sourcePoints, corners, outputWidth, outputHeight);
+        scanCachedWarpedPointsBySource.put(sourcePoints, mapped);
+        return mapped;
     }
 
     // Prevent mixed runs where early preprocess files refresh but later debug stages stay stale.
@@ -2877,11 +2985,11 @@ public class SheetScanner {
 
         List<GuideCluster> sortedVerticalClusters = new ArrayList<>(guideGrouping.verticalClusters);
         java.util.Map<GuideCluster, Integer> verticalOriginalIds = buildOriginalClusterIdMap(guideGrouping.verticalClusters);
-        sortedVerticalClusters.sort(Comparator.comparingDouble(cluster -> meanY(indicesToPoints(sourceCandidateCenters, cluster.indices))));
+        sortedVerticalClusters.sort(Comparator.comparingDouble(cluster -> meanYForClusterCached(cluster, sourceCandidateCenters)));
 
         List<GuideCluster> sortedHorizontalClusters = new ArrayList<>(guideGrouping.horizontalClusters);
         java.util.Map<GuideCluster, Integer> horizontalOriginalIds = buildOriginalClusterIdMap(guideGrouping.horizontalClusters);
-        sortedHorizontalClusters.sort(Comparator.comparingDouble(cluster -> meanY(indicesToPoints(sourceCandidateCenters, cluster.indices))));
+        sortedHorizontalClusters.sort(Comparator.comparingDouble(cluster -> meanYForClusterCached(cluster, sourceCandidateCenters)));
         if (sortedHorizontalClusters.isEmpty()) {
             return groups;
         }
@@ -2911,15 +3019,15 @@ public class SheetScanner {
                 continue;
             }
 
-            sectionVerticalClusters.sort(Comparator.comparingDouble(cluster -> meanY(indicesToPoints(sourceCandidateCenters, cluster.indices))));
+            sectionVerticalClusters.sort(Comparator.comparingDouble(cluster -> meanYForClusterCached(cluster, sourceCandidateCenters)));
 
             List<SheetLayout.GroupPoint> horizontalGroups = new ArrayList<>();
             List<GuideCluster> sectionHorizontalClusters = new ArrayList<>(horizontalRows.get(rowIndex));
-            sectionHorizontalClusters.sort(Comparator.comparingDouble(cluster -> meanX(indicesToPoints(sourceCandidateCenters, cluster.indices))));
+            sectionHorizontalClusters.sort(Comparator.comparingDouble(cluster -> meanXForClusterCached(cluster, sourceCandidateCenters)));
             for (int hIndex = 0; hIndex < sectionHorizontalClusters.size(); hIndex++) {
                 GuideCluster horizontalCluster = sectionHorizontalClusters.get(hIndex);
-                List<org.opencv.core.Point> sourceHorizontalPoints = indicesToPoints(sourceCandidateCenters, horizontalCluster.indices);
-                List<org.opencv.core.Point> warpedHorizontal = mapCandidateCentersToWarped(
+                List<org.opencv.core.Point> sourceHorizontalPoints = indicesToPointsCached(sourceCandidateCenters, horizontalCluster.indices);
+                List<org.opencv.core.Point> warpedHorizontal = mapCandidateCentersToWarpedCached(
                     sourceHorizontalPoints,
                     corners,
                     normalizedWidth,
@@ -2934,11 +3042,11 @@ public class SheetScanner {
             List<SheetLayout.GroupPoint> verticalGroups = new ArrayList<>();
             for (int vIndex = 0; vIndex < sectionVerticalClusters.size(); vIndex++) {
                 GuideCluster verticalCluster = sectionVerticalClusters.get(vIndex);
-                List<org.opencv.core.Point> sourceVerticalPoints = indicesToPoints(sourceCandidateCenters, verticalCluster.indices);
+                List<org.opencv.core.Point> sourceVerticalPoints = indicesToPointsCached(sourceCandidateCenters, verticalCluster.indices);
                 if (sourceVerticalPoints.size() < 2) {
                     continue;
                 }
-                List<org.opencv.core.Point> warpedVertical = mapCandidateCentersToWarped(
+                List<org.opencv.core.Point> warpedVertical = mapCandidateCentersToWarpedCached(
                     sourceVerticalPoints,
                     corners,
                     normalizedWidth,
@@ -3453,12 +3561,13 @@ public class SheetScanner {
         }
 
         List<GuideCluster> current = new ArrayList<>();
-        current.add(horizontalClusters.get(0));
-        double currentY = meanY(indicesToPoints(candidateCenters, horizontalClusters.get(0).indices));
+        GuideCluster first = horizontalClusters.get(0);
+        current.add(first);
+        double currentY = meanYForClusterCached(first, candidateCenters);
 
         for (int i = 1; i < horizontalClusters.size(); i++) {
             GuideCluster cluster = horizontalClusters.get(i);
-            double y = meanY(indicesToPoints(candidateCenters, cluster.indices));
+            double y = meanYForClusterCached(cluster, candidateCenters);
             if (Math.abs(y - currentY) <= HORIZONTAL_ROW_GROUP_TOLERANCE) {
                 current.add(cluster);
                 currentY = (currentY * (current.size() - 1) + y) / current.size();
@@ -3553,7 +3662,7 @@ public class SheetScanner {
         double sum = 0.0;
         int count = 0;
         for (GuideCluster cluster : row) {
-            sum += meanY(indicesToPoints(candidateCenters, cluster.indices));
+            sum += meanYForClusterCached(cluster, candidateCenters);
             count++;
         }
         return count == 0 ? 0.0 : (sum / count);
