@@ -4,7 +4,7 @@ import edu.laman.omr.ResultExporter;
 import edu.laman.omr.OMRProcessService;
 import edu.laman.omr.model.ScanResult;
 
-/**
+  /**
  * Main entry point for the OMR Reader application.
  *
  * Usage:
@@ -13,10 +13,10 @@ import edu.laman.omr.model.ScanResult;
  *   java Main --help                 - Show help
  */
 public class Main {
-    private static final String DEFAULT_ANSWER_KEY_PATH = "src/main/resources/ANSWER_16.04.2026.csv";
+    private static final String DEFAULT_ANSWER_KEY_PATH = "src/main/resources/ANSWER_23.04.2026.csv";
 //    private static final String INPUT_PATH = "src/main/resources/batch_test_1/3.jpg";
 //    private static final String INPUT_PATH = "src/main/resources/batch_test_1/5.jpg";
-    private static final String INPUT_PATH = "src/main/resources/batch_test_1/11.jpg";
+    private static final String INPUT_PATH = "src/main/resources/test59.jpg";
 //    private static final String INPUT_PATH = "src/main/resources/batch_test_1/13.jpg";
 //    private static final String INPUT_PATH = "src/main/resources/batch_test_1";
     public static void main(String[] args) {
